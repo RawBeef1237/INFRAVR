@@ -156,11 +156,23 @@ struct Config
     // The same for the flashlight (v_light.mdl's bones). Empty = INFRA's flashlight model.
     std::string flashlightModel = "hands\\flashlight_hand.glb";
     // The same for the phone (v_phone.mdl's bones): drawn in the phone menu and when INFRA takes the
-    // phone out. Its screen (left top right bottom in its texture, 0..1) carries the phone menu,
-    // and call_texture replaces the phone's texture while INFRA shows its call screen.
+    // phone out. Its screen (left top right bottom in its texture, 0..1) carries the phone menu;
+    // call_texture is the phone scene texture when scene_material cannot be read.
     std::string phoneModel = "hands\\phone_hand.glb";
     float phoneScreenUV[4] = {0.041f, 0.133f, 0.480f, 0.879f};
     std::string phoneCallTexture = "hands\\phone_hand_call.png";
+    // Phone scenes: INFRA has the phone out while its phone menu is closed (calls, texts, scripted
+    // moments). The phone model goes in the right hand, its phone wears this INFRA material's base
+    // texture (read from INFRA's own files; the model's normal map stays) and the screen glows where
+    // the material is self-illuminated. Empty = the model's own texture.
+    std::string phoneSceneMaterial = "models/props_office/mobile_phone_001_skin1";
+    bool phoneSceneRightHand = true;
+    float phoneSceneGlow = 1.0f; // self-illumination strength of the scene texture (0 = off)
+    // Right-controller haptics in phone scenes: the phone buzzes `rings` times (two short pulses
+    // each, like INFRA's vibrating phone) as it comes into your hand, and ticks when it goes away.
+    bool phoneSceneHaptics = true;
+    int phoneSceneRings = 2;
+    float phoneSceneHapticStrength = 0.6f;
     // Where the screen and the lens are in the model's base colour texture (0..1): the screen
     // rectangle (left top right bottom) shows the lens view; the lens circle (u v radius) is where
     // that view is taken from.

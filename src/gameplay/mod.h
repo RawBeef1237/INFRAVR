@@ -5,6 +5,7 @@
 #include "runtime.h"
 
 #include <deque>
+#include <vector>
 
 namespace ivr {
 
@@ -61,6 +62,10 @@ public:
     void OnLevelLoaded();      // in-game pause menu (INFRA's phone) shown in the hand, game keeps rendering
     Item activeItem = Item::Unknown;
     int itemHand = HAND_RIGHT;   // hand holding the viewmodel item (camera / phone)
+    // Phone scene: INFRA has the phone out by itself (a call, a text, a scripted moment) - not the
+    // phone menu and not a phone the player took out. The phone model then goes in the right hand
+    // with [phone] scene_material's texture, and the right controller buzzes (see UpdatePhoneScene).
+    bool phoneScene = false;
     int flashlightHand = HAND_LEFT;
     bool flashlightInHand = false;
 
@@ -249,6 +254,23 @@ private:
     bool PhoneScreenPanel(float aspect, vr::HmdMatrix34_t &xf, float &width) const;
     vr::HmdMatrix34_t m_phoneXf{};  // phone menu panel pose (standing universe)
     int m_savedItemHand = -1;       // item hand before the phone menu moved the phone to the off hand
+    // Phone scenes (UpdatePhoneScene) and timed haptic pulses (RunHaptics).
+    void UpdatePhoneScene(double now);
+    void RunHaptics(double now);
+    void QueueHaptic(double at, int hand, float seconds, float frequency, float amplitude, int tag = 0);
+    void CancelHaptics(int tag);
+    double m_playerPhoneAt = -100.0; // the player last asked for the phone or had the phone menu up
+    bool m_playerPhone = false;      // the phone that is out is the player's own
+    int m_sceneSavedHand = -1;       // item hand before a phone scene moved the phone to the right hand
+    double m_sceneStartedAt = -1.0;
+    struct HapticPulse
+    {
+        double at;
+        int hand;
+        float seconds, frequency, amplitude;
+        int tag;
+    };
+    std::vector<HapticPulse> m_haptics;
     int m_navDir = 0;               // phone menu stick navigation: current direction key, 0 = none
     double m_navNext = 0;
 };

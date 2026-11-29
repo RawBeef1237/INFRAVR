@@ -29,6 +29,9 @@ the frames go to SteamVR through OpenVR (or, experimentally, to the headset's ow
 - **Flashlight** shines from the hand that holds it.
 - **Phone menu in your hand:** the pause menu opens on the phone you are holding, and the VR
   controllers work it like an Xbox controller.
+- **Phone scenes:** when INFRA takes the phone out by itself (calls, texts), it shows up in your
+  right hand with the phone's incoming-call screen (INFRA's own `mobile_phone_001_skin1`
+  texture, lit), and the right controller buzzes like a vibrating phone.
 - **Menus on a big virtual screen** with a laser pointer (point and pull the trigger), plus stick
   navigation like INFRA's gamepad support. Hold pause for **screen mode** (the flat game on the
   virtual screen) at any time.
@@ -111,6 +114,13 @@ DXVK 2.7.1 (32-bit; DXVK-GPLALL 2.6.1-6, the build L4D2VR uses, is included as a
 **Phone (pause) menu:** taking the phone out of its holster, the phone button or pause opens it on
 the phone in your hand. The VR controllers work it like an Xbox controller (sticks, A, B,
 triggers); putting the phone back or pause closes it.
+
+**Phone scenes:** when INFRA takes the phone out by itself (not the phone menu), the phone model
+goes in your right hand wearing INFRA's `models/props_office/mobile_phone_001_skin1` texture (read
+from INFRA's own files; the model's normal map stays) with its screen glowing, and the right
+controller buzzes twice (two short pulses each) as it comes out and ticks when it goes away. Change
+it under `[phone]` (`scene_material`, `scene_right_hand`, `scene_glow`, `scene_haptics`,
+`scene_rings`, `scene_haptic_strength`).
 
 **Menus:** the left stick moves between items, A selects (like INFRA's gamepad support). Or point at the screen with either controller (a short beam comes out of the hand and a
 white dot shows where you point), pull the trigger to click, right stick up/down scrolls, B / the

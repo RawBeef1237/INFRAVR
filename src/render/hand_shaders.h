@@ -4,7 +4,8 @@
 // Pixel shader constants: c0-c5 ambient cube (+x -x +y -y +z -z), c6-c9 light colours, c10-c13
 // light positions (w = range), c14-c17 light directions (w = spot exponent), c18-c21 attenuation
 // (w = 1 directional), c22-c25 spot cosines (w = 1 spot), c26 eye (w = use normal map),
-// c27 x = tangent handedness factor, y = output gamma, z = normal map green sign.
+// c27 x = tangent handedness factor, y = output gamma, z = normal map green sign, w = self-illumination
+// (the base texture's alpha, times w, is added unlit - Source's $selfillum).
 #pragma once
 
 namespace ivr {
@@ -71,7 +72,7 @@ float4 main(PIn i) : COLOR
         light += g_lcolor[k].rgb * (att * saturate(dot(N, L)));
     }
     float4 base = tex2D(g_base, i.uv);
-    float3 c = base.rgb * light;
+    float3 c = base.rgb * (light + base.a * g_params.w);
     return float4(pow(saturate(c), g_params.y), 1.0);
 }
 )";

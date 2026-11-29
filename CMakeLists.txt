@@ -25,7 +25,7 @@ set(INFRAVR_SOURCES
     src/core/log.cpp src/core/config.cpp src/core/flags.cpp
     src/engine/mathlib.cpp src/engine/hooks.cpp src/engine/game.cpp src/engine/hooks_game.cpp
     src/render/d3d9_proxy.cpp src/render/d3d_vr.cpp src/render/xr_publish.cpp src/render/world_size.cpp
-    src/render/glb_model.cpp src/render/hands_renderer.cpp src/render/subtitles.cpp
+    src/render/glb_model.cpp src/render/game_texture.cpp src/render/hands_renderer.cpp src/render/subtitles.cpp
     src/vr/openvr_rt.cpp src/vr/openxr_rt.cpp src/vr/overlay_api.cpp
     src/gameplay/mod.cpp
     src/ui/gamepad.cpp)
@@ -66,6 +66,7 @@ if(INFRAVR_TESTS)
         endif()
     endfunction()
     infravr_test(glb_test tests/glb_test.cpp src/render/glb_model.cpp)
+    infravr_test(game_texture_test tests/game_texture_test.cpp src/render/game_texture.cpp src/render/glb_model.cpp)
     infravr_test(resolve_test tests/resolve_test.cpp src/core/log.cpp src/core/config.cpp src/core/flags.cpp
         src/engine/hooks.cpp src/engine/game.cpp src/engine/mathlib.cpp src/render/world_size.cpp)
     target_link_libraries(resolve_test PRIVATE minhook psapi)

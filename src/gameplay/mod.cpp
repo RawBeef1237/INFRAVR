@@ -604,6 +604,8 @@ void VRMod::OnFrame()
     // that menu on a panel in the hand instead of switching to the flat screen.
     phoneMenu = g_Config.phoneMenu && inGame && cursor && !m_forceScreen;
     menuMode = !inGame || (cursor && !phoneMenu) || m_forceScreen;
+    if (phoneMenu)
+        m_playerPhoneAt = now; // the phone left out after the menu closes is the player's
     if (phoneMenu != wasPhone)
     {
         IVR_LOG("Phone menu %s", phoneMenu ? "open" : "closed");
@@ -691,6 +693,97 @@ void VRMod::OnFrame()
     }
     else
         ProcessGameInput(now, dt);
+    UpdatePhoneScene(now);
+    RunHaptics(now);
+}
+
+// --- phone scenes ---------------------------------------------------------------------------------
+// INFRA takes the phone out by itself for calls, texts and scripted moments. Told apart from the
+// player's own phone: the phone menu (and the phone INFRA leaves out for a moment after it closes)
+// and a take-out the player asked for in the last 2 seconds belong to the player, until the phone
+// goes away again. While a scene lasts the phone model is drawn in the right hand
+// ([phone] scene_right_hand) with [phone] scene_material's texture (hands_renderer.cpp).
+void VRMod::UpdatePhoneScene(double now)
+{
+    constexpr double kPlayerWindow = 2.0;
+    constexpr int kSceneHaptics = 1;
+    bool out = activeItem == Item::Phone && !phoneMenu && !menuMode;
+    bool recent = now - m_playerPhoneAt < kPlayerWindow;
+    if (!out)
+    {
+        if (!recent && !phoneMenu)
+            m_playerPhone = false;
+    }
+    else if (!phoneScene && !m_playerPhone && recent)
+        m_playerPhone = true;
+    bool scene = out && !m_playerPhone;
+    if (scene == phoneScene)
+        return;
+    phoneScene = scene;
+    if (scene)
+    {
+        m_sceneStartedAt = now;
+        IVR_LOG("Phone scene: INFRA has the phone out%s", g_Config.phoneSceneRightHand ? " - in the right hand" : "");
+        if (g_Config.phoneSceneRightHand)
+        {
+            m_sceneSavedHand = itemHand;
+            itemHand = HAND_RIGHT;
+        }
+        if (g_Config.phoneSceneHaptics)
+        {
+            // The phone buzzing in the hand: two short pulses per ring, like INFRA's vibrating phone.
+            float a = g_Config.phoneSceneHapticStrength;
+            for (int r = 0; r < g_Config.phoneSceneRings; ++r)
+            {
+                double t = now + 0.05 + r * 1.4;
+                QueueHaptic(t, HAND_RIGHT, 0.18f, 170.0f, a, kSceneHaptics);
+                QueueHaptic(t + 0.3, HAND_RIGHT, 0.18f, 170.0f, a, kSceneHaptics);
+            }
+            if (g_Config.phoneSceneRings == 0)
+                QueueHaptic(now, HAND_RIGHT, 0.06f, 160.0f, a, kSceneHaptics); // a light "in the hand"
+        }
+    }
+    else
+    {
+        IVR_LOG("Phone scene over (%.1f s)", now - m_sceneStartedAt);
+        CancelHaptics(kSceneHaptics);
+        if (g_Config.phoneSceneHaptics)
+            QueueHaptic(now, HAND_RIGHT, 0.05f, 200.0f, g_Config.phoneSceneHapticStrength * 0.6f);
+        if (m_sceneSavedHand >= 0)
+        {
+            itemHand = m_sceneSavedHand;
+            m_sceneSavedHand = -1;
+        }
+    }
+}
+
+void VRMod::QueueHaptic(double at, int hand, float seconds, float frequency, float amplitude, int tag)
+{
+    m_haptics.push_back({at, hand, seconds, frequency, amplitude, tag});
+}
+
+void VRMod::CancelHaptics(int tag)
+{
+    m_haptics.erase(std::remove_if(m_haptics.begin(), m_haptics.end(),
+                                   [tag](const HapticPulse &p) { return p.tag == tag; }),
+                    m_haptics.end());
+}
+
+// Sends the queued pulses that are due (once per frame, after the poses are read).
+void VRMod::RunHaptics(double now)
+{
+    for (size_t i = 0; i < m_haptics.size();)
+    {
+        const HapticPulse &p = m_haptics[i];
+        if (p.at > now)
+        {
+            ++i;
+            continue;
+        }
+        if (now - p.at < 0.5) // a stalled frame (loading) drops it instead of buzzing late
+            g_VR.Haptic(p.hand, p.seconds, p.frequency, p.amplitude);
+        m_haptics.erase(m_haptics.begin() + i);
+    }
 }
 
 Item VRMod::DetectItem()
@@ -865,7 +958,10 @@ void VRMod::ProcessGameInput(double now, double dt)
     if (in.reload.pressed && !phoneControls)
         m_reloadTicks = 2;
     if (m_pauseTap)
+    {
+        m_playerPhoneAt = now; // pausing opens INFRA's phone menu: its phone is the player's
         QueueCommand(g_Config.cmdPause);
+    }
     if (in.flashlight.pressed)
     {
         flashlightInHand = !flashlightInHand;
@@ -1304,6 +1400,7 @@ void VRMod::ProcessHolsters(bool consumed[2])
 // goes away again.
 void VRMod::TogglePhone()
 {
+    m_playerPhoneAt = NowSeconds(); // the phone that comes out now is the player's, not a phone scene
     if (phoneMenu)
         QueueCommand("gameui_hide");
     else if (activeItem == Item::Phone)

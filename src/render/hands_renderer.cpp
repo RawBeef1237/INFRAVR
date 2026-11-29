@@ -1,4 +1,5 @@
 #include "hands_renderer.h"
+#include "game_texture.h"
 #include "config.h"
 #include "d3d_vr.h"
 #include "flags.h"
@@ -63,7 +64,8 @@ enum : int
     PS_LATT = 18,     // 4: constant, linear, quadratic attenuation, w = 1 for a directional light
     PS_LSPOT = 22,    // 4: cos outer, 1 / (cos inner - cos outer), unused, w = 1 for a spot
     PS_EYE = 26,      // eye position, w = use the normal map
-    PS_PARAMS = 27,   // x = tangent handedness factor (-1 mirrored), y = output gamma, z = normal map green sign
+    PS_PARAMS = 27,   // x = tangent handedness factor (-1 mirrored), y = output gamma, z = normal map green sign,
+                      // w = self-illumination from the base texture's alpha (phone scene screen)
     PS_COUNT = 28
 };
 
@@ -297,7 +299,8 @@ struct ModelData
     Pose screenLocal;
     float screenW = 0, screenH = 0;
     int itemMaterial = -1; // the item's own material (not the hand's)
-    int altImage = -1;     // index into glb.images
+    int altImage = -1;     // index into glb.images: the phone scene texture ([phone] scene_material, else call_texture)
+    bool altGlow = false;  // its alpha is a self-illumination mask (the INFRA material has $selfillum)
     int indexTip = -1;     // VR hands: the vertex at the end of the index finger
 };
 
@@ -937,16 +940,32 @@ bool TryLoadItem(int item)
     {
         ModelData &pm = g_model[im.model];
         FindPhoneScreen(pm);
-        GlbImage call;
-        std::string callFile = ModDir() + "models\\" + g_Config.phoneCallTexture;
-        if (!g_Config.phoneCallTexture.empty() && pm.itemMaterial >= 0 && GlbModel::LoadImageFile(callFile, call))
+        // Phone scenes: INFRA's own material, read from its files; the PNG only if that fails.
+        GlbImage scene;
+        std::string sceneFrom;
+        if (!g_Config.phoneSceneMaterial.empty() && pm.itemMaterial >= 0)
         {
-            pm.glb.images.push_back(std::move(call));
+            std::string tex, why, vmt;
+            if (gamefiles::LoadMaterialBaseTexture(GameDir() + "infra\\", g_Config.phoneSceneMaterial, scene, &tex,
+                                                   &why, &vmt))
+            {
+                pm.altGlow = gamefiles::VmtValue(vmt, "$selfillum") == "1";
+                sceneFrom = "INFRA's " + tex + (pm.altGlow ? " (self-illuminated screen)" : "");
+            }
+            else
+                IVR_ERR("Phone model: scene material %s: %s", g_Config.phoneSceneMaterial.c_str(), why.c_str());
+        }
+        if (sceneFrom.empty() && !g_Config.phoneCallTexture.empty() && pm.itemMaterial >= 0 &&
+            GlbModel::LoadImageFile(ModDir() + "models\\" + g_Config.phoneCallTexture, scene))
+            sceneFrom = g_Config.phoneCallTexture;
+        if (!sceneFrom.empty())
+        {
+            pm.glb.images.push_back(std::move(scene));
             pm.altImage = (int)pm.glb.images.size() - 1;
         }
-        IVR_LOG("Phone model: %u joints, screen %s (%.1f x %.1f units), call texture %s", (unsigned)im.jointNames.size(),
+        IVR_LOG("Phone model: %u joints, screen %s (%.1f x %.1f units), scene texture %s", (unsigned)im.jointNames.size(),
                 pm.screenJoint >= 0 ? "found" : "not found (the phone menu stays at the hand)", pm.screenW, pm.screenH,
-                pm.altImage >= 0 ? "loaded" : "not loaded");
+                sceneFrom.empty() ? "none (the model's own)" : sceneFrom.c_str());
     }
     else
     {
@@ -1188,7 +1207,7 @@ struct DrawItem
     int model = 0;
     bool shader = false;
     bool mirrored = false;
-    bool altTexture = false; // phone: INFRA's call screen is up
+    bool altTexture = false; // phone: a phone scene (or INFRA's call screen) is up
     bool panelOnScreen = false; // camera: INFRA's viewfinder panel sits on the screen, which stays dark
     std::vector<SVertex> sv;
     std::vector<FVertex> fv;
@@ -1352,7 +1371,7 @@ std::shared_ptr<Frame> BuildFrame(const CViewSetup &v)
         if (item == ITEM_PHONE)
         {
             UpdatePhoneCall();
-            it.altTexture = g_phoneCall.load() && md.altImage >= 0;
+            it.altTexture = (g_Mod.phoneScene || g_phoneCall.load()) && md.altImage >= 0;
         }
         fr->items.push_back(std::move(it));
         if (++im.frames == kItemTrustFrames)
@@ -1647,6 +1666,8 @@ void Draw(const std::shared_ptr<Frame> &fr, const CViewSetup &v)
                 IDirect3DTexture9 *nmap =
                     mat && g_Config.handsNormalMaps ? Texture(dev, it.model, mat->normalImage) : nullptr;
                 ps[PS_EYE][3] = nmap ? 1.0f : 0.0f;
+                bool alt = it.altTexture && b.material == md.itemMaterial;
+                ps[PS_PARAMS][3] = alt && md.altGlow ? g_Config.phoneSceneGlow : 0.0f;
                 dev->SetPixelShaderConstantF(0, &ps[0][0], PS_COUNT);
                 dev->SetTexture(0, base);
                 dev->SetTexture(1, nmap);
