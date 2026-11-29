@@ -113,6 +113,9 @@ struct Config
     enum HoldRotation { HoldUpright, HoldHand, HoldKeep };
     int holdRotation = HoldUpright;
     float holdOffset = 0.04f; // metres in front of the controller where the held point sits
+    // Hold objects by the edge of their collision box nearest the hand when it took hold, instead of
+    // by the game's grab point near their middle (which put the hand inside big objects).
+    bool holdByEdge = true;
     float handoffRadius = 0.30f; // grip with the other hand this close (metres) to take a held object
     // Letting go of a held object with the hand slower than this (metres per second, measured over the
     // last tenth of a second before letting go) sets it down: its velocity is cleared, so a hitch, a

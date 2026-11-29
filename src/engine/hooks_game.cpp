@@ -1518,6 +1518,49 @@ float DistanceToBox(const uint8_t *ent, const Vector &P, float *volume)
                        volume);
 }
 
+// Where a hand takes hold of an object (aim.hold_by_edge): the point of its collision box nearest to
+// P (the hand's hold point), in the object's own space - the same space as the grab controller's
+// m_attachedPositionObjectSpace, measured from the entity origin the target position moves. With the
+// hand inside the box it is the nearest face. False if the box makes no sense.
+bool EdgeGrabPoint(const uint8_t *ent, const Vector &P, Vector &out)
+{
+    if (!ent || !IsReadable(ent + kEntCollision, 0x24) || !IsReadable(ent + kEntAbsOrigin, 24))
+        return false;
+    const Vector o = *reinterpret_cast<const Vector *>(ent + kEntAbsOrigin);
+    const QAngle a = *reinterpret_cast<const QAngle *>(ent + kEntAbsAngles);
+    const Vector mn = *reinterpret_cast<const Vector *>(ent + kEntCollision + 0x08);
+    const Vector mx = *reinterpret_cast<const Vector *>(ent + kEntCollision + 0x14);
+    const bool worldBox = ent[kEntCollision + 0x22] == kSolidBBox;
+    const float v[] = {o.x, o.y, o.z, a.x, a.y, a.z, mn.x, mn.y, mn.z, mx.x, mx.y, mx.z, P.x, P.y, P.z};
+    for (float f : v)
+        if (!std::isfinite(f))
+            return false;
+    if (mx.x < mn.x || mx.y < mn.y || mx.z < mn.z || (mx - mn).Length() > 1024.0f || (mx - mn).Length() < 0.5f)
+        return false;
+    const Mat3 rot = AnglesToMatrix(a);
+    const Mat3 box = worldBox ? Mat3::Identity() : rot; // the box's axes in the world
+    const Vector d = box.Transposed() * (P - o);
+    float c[3] = {std::clamp(d.x, mn.x, mx.x), std::clamp(d.y, mn.y, mx.y), std::clamp(d.z, mn.z, mx.z)};
+    if (c[0] == d.x && c[1] == d.y && c[2] == d.z)
+    {
+        // Inside: out to the nearest face.
+        const float lo[3] = {mn.x, mn.y, mn.z}, hi[3] = {mx.x, mx.y, mx.z};
+        int axis = 0;
+        float best = 1e9f, to = 0;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (c[i] - lo[i] < best)
+                best = c[i] - lo[i], axis = i, to = lo[i];
+            if (hi[i] - c[i] < best)
+                best = hi[i] - c[i], axis = i, to = hi[i];
+        }
+        c[axis] = to;
+    }
+    const Vector world = o + box * Vector(c[0], c[1], c[2]);
+    out = rot.Transposed() * (world - o);
+    return true;
+}
+
 // Doors and valves (momentary_rot_button / func_rot_button: CMomentaryRotButton, CRotButton and
 // their client classes) are left to the grip and the trigger: the fingertip skips them.
 bool IsDoor(const void *ent)
@@ -1938,6 +1981,8 @@ struct HoldState
     Mat3 rel;   // object rotation in the hand's frame, captured when it was picked up
     Mat3 world; // object rotation in the world when it was picked up (hold_rotation = keep)
     float yaw = 0; // which way it faced around the hand's up axis when picked up (hold_rotation = upright)
+    Vector edge;          // where the hand holds it, in the object's space (hold_by_edge)
+    bool haveEdge = false;
     int frames = 0;
     int logs = 0;
     bool onTrial = false;
@@ -2067,6 +2112,16 @@ void IVR_FASTCALL GrabSetTargetDetour(void *self, void *edx, const Vector *targe
         g_hold.onTrial = true;
     }
     Mat3 game = AnglesToMatrix(*angles);
+    // The hold point relative to the player's eye on the server this tick: the client's view origin
+    // is interpolated and lags the server while moving, which made held objects hitch.
+    Vector hold = g_Mod.holdPos;
+    if (g_grabPlayer && hkEyePosition.Installed())
+    {
+        Vector eye;
+        Vector *pe = hkEyePosition.original(g_grabPlayer, nullptr, &eye);
+        if (pe && std::isfinite(pe->x) && (*pe + g_Mod.holdRel - g_Mod.holdPos).Length() < 64.0f)
+            hold = *pe + g_Mod.holdRel;
+    }
     if (handle != g_hold.handle)
         HeldNoCollide(handle);
     if (handle != g_hold.handle || g_Mod.interactHand != g_hold.hand)
@@ -2089,25 +2144,25 @@ void IVR_FASTCALL GrabSetTargetDetour(void *self, void *edx, const Vector *targe
         g_hold.world = now;
         g_hold.rel = g_Mod.holdRot.Transposed() * now;
         g_hold.yaw = UprightYaw(g_hold.rel);
+        // Held by the edge nearest the hand, where it was taken hold of, not by the game's grab point
+        // (near its middle), which put the hand inside big objects and pushed them into things.
+        g_hold.haveEdge = g_Config.holdByEdge &&
+                          EdgeGrabPoint(static_cast<const uint8_t *>(ServerEntity(handle)), hold, g_hold.edge);
         Vector d = *target + game * local - g_Mod.holdPos;
         IVR_LOG("Hold in hand: object %08x in the %s hand (grab point %.0f %.0f %.0f in the object, the game held "
-                "it %.0f units from the hand)",
-                handle, g_hold.hand ? "right" : "left", local.x, local.y, local.z, d.Length());
+                "it %.0f units from the hand)%s",
+                handle, g_hold.hand ? "right" : "left", local.x, local.y, local.z, d.Length(),
+                g_hold.haveEdge ? ", held by its edge" : "");
+        if (g_hold.haveEdge)
+            IVR_LOG("Hold in hand: edge grab point %.1f %.1f %.1f in the object", g_hold.edge.x, g_hold.edge.y,
+                    g_hold.edge.z);
     }
+    if (g_hold.haveEdge)
+        local = g_hold.edge;
     Mat3 R = g_Config.holdRotation == Config::HoldKeep   ? g_hold.world
              : g_Config.holdRotation == Config::HoldHand ? g_Mod.holdRot * g_hold.rel
                                                          : g_Mod.holdRot * AnglesToMatrix(QAngle(0, g_hold.yaw, 0));
     QAngle a = MatrixToAngles(R);
-    // The hold point relative to the player's eye on the server this tick: the client's view origin
-    // is interpolated and lags the server while moving, which made held objects hitch.
-    Vector hold = g_Mod.holdPos;
-    if (g_grabPlayer && hkEyePosition.Installed())
-    {
-        Vector eye;
-        Vector *pe = hkEyePosition.original(g_grabPlayer, nullptr, &eye);
-        if (pe && std::isfinite(pe->x) && (*pe + g_Mod.holdRel - g_Mod.holdPos).Length() < 64.0f)
-            hold = *pe + g_Mod.holdRel;
-    }
     Vector t = hold - R * local;
     // Diagnostics: how far the object really is from where it is being held.
     if (g_grabPlayer && (g_hold.frames % 45) == 0 && g_hold.logs < 40)
@@ -2153,6 +2208,8 @@ struct SecondHold
     void *player = nullptr;
     Mat3 rel, world;
     float yaw = 0;
+    Vector edge; // where the hand holds it, in the object's space (hold_by_edge)
+    bool haveEdge = false;
     int savedGroup = -1;
     int frames = 0;
     int farFrames = 0;
@@ -2428,6 +2485,7 @@ void SecondPickUp(int hand)
     s.world = rot;
     s.rel = g_Mod.holdRotH[hand].Transposed() * rot;
     s.yaw = UprightYaw(s.rel);
+    s.haveEdge = g_Config.holdByEdge && EdgeGrabPoint(e, g_Mod.holdPosH[hand], s.edge);
     g_Mod.secondHand = hand;
     g_Mod.secondEntIndex = (int)(handle & 0xFFFF);
     g_secondHeld = handle;
@@ -2481,6 +2539,8 @@ void SecondFollow()
     Vector local = *reinterpret_cast<const Vector *>(s.grab + kGrabAttachedPosition);
     if (!std::isfinite(local.x) || !std::isfinite(local.y) || !std::isfinite(local.z) || local.Length() > 512.0f)
         local = Vector(0, 0, 0);
+    if (s.haveEdge)
+        local = s.edge;
     Vector t = hold - R * local;
     hkGrabSetTarget.original(s.grab, nullptr, &t, &a, false);
     // Stuck behind something far from the hand for a second: let go, like the game's own carry.
@@ -2528,6 +2588,7 @@ void SecondHoldFrame()
             s.world = rot;
             s.rel = g_Mod.holdRotH[handoff].Transposed() * rot;
             s.yaw = UprightYaw(s.rel);
+            s.haveEdge = g_Config.holdByEdge && EdgeGrabPoint(e, g_Mod.holdPosH[handoff], s.edge);
         }
         IVR_LOG("Second hold: object %08x passed to the %s hand", s.handle, handoff ? "right" : "left");
         s.hand = handoff;
