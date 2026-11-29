@@ -1,6 +1,7 @@
 // INFRA VR - Source engine detours: stereo rendering, input, viewmodel, camera lens,
 // flashlight and the server-side grab controller.
 #include "config.h"
+#include "cpu_usage.h"
 #include "glb_model.h"
 #include "hands_renderer.h"
 #include "flags.h"
@@ -19,6 +20,7 @@
 
 namespace ivr {
 void Defer(std::function<void()> fn);
+volatile LONG g_deferredRuns = 0; // queued calls the render thread has run (multicore diagnostics)
 
 namespace {
 
@@ -146,6 +148,7 @@ void *IVR_FASTCALL QcDestroy(QueuedCall *self, void *, int flags)
 }
 void IVR_FASTCALL QcCall(QueuedCall *self, void *)
 {
+    InterlockedIncrement(&g_deferredRuns);
     if (self->fn)
         self->fn();
 }
@@ -180,29 +183,93 @@ void Defer(std::function<void()> fn)
 
 namespace {
 
+// The game's video options write mat_queue_mode (-1 = multicore on, 0 = off). Anything other than
+// the value the mod last set means the option (or the console) changed it.
+double g_watchNext = 0;
+
+void WatchMulticoreOption()
+{
+    double now = NowSeconds();
+    if (now < g_watchNext)
+        return;
+    g_watchNext = now + 0.5;
+    std::string v = g_Game.ConVarString("mat_queue_mode");
+    if (v.empty())
+        return;
+    int mode = atoi(v.c_str());
+    if (mode == g_Game.queueMode)
+        return;
+    bool on = mode != 0;
+    if (on != g_Game.multicoreOption)
+        g_Game.SetMulticoreOption(on, "changed in the game's video options");
+    // Put back what the mod needs right now (0 in menus); UpdateQueueMode switches to 2 in a level.
+    g_Game.ExecuteCommand(g_Game.queueMode == 2 ? "mat_queue_mode 2" : "mat_queue_mode 0");
+    g_watchNext = now + 1.0; // give the command time to land before looking again
+}
+
+// The engine allows the queued material system only at the moment a level is fully connected, and
+// only if mat_queue_mode is non-zero right then. The mod holds mat_queue_mode 0 through loads, so
+// it has to allow threading itself, or mat_queue_mode 2 is ignored (CMaterialSystem::EndFrame
+// stays single threaded while its "allow queued rendering" flag is off). AllowThreading only sets
+// that flag and the ideal mode; the switch itself happens at the material system's next EndFrame.
+constexpr const char *kMulticoreFlag = "multicore";
+double g_multicoreSince = 0; // when mat_queue_mode 2 started (crash-sticky trial)
+
+bool AllowEngineThreading()
+{
+    static int state = 0; // 0 unknown, 1 ok, -1 unusable
+    if (state == 0)
+    {
+        state = -1;
+        void *fn = g_Game.materials ? VTable(g_Game.materials)[vidx::AllowThreading] : nullptr;
+        // push ebp; mov ebp,esp; push ebx; push esi; mov esi,ecx; mov bl,[esi+...]
+        static const uint8_t kStart[] = {0x55, 0x8B, 0xEC, 0x53, 0x56, 0x8B, 0xF1, 0x8A, 0x9E};
+        if (!fn || !IsReadable(fn, sizeof(kStart)) || std::memcmp(fn, kStart, sizeof(kStart)) != 0)
+            IVR_ERR("Multicore: CMaterialSystem::AllowThreading (vtable slot %d) does not look as expected - "
+                    "multicore rendering stays off",
+                    vidx::AllowThreading);
+        else if (!flags::Allowed(kMulticoreFlag))
+            IVR_ERR("Multicore: skipped after an earlier crash (see infravr_skip.txt)");
+        else
+            state = 1;
+    }
+    if (state != 1)
+        return false;
+    bool was = VCall<bool, bool, int>(g_Game.materials, vidx::AllowThreading, true, 0);
+    IVR_LOG("Multicore: allowed the queued material system (it was %s)", was ? "allowed" : "not allowed");
+    return true;
+}
+
 // mat_queue_mode 2 only while we are in a level with the eye images made (creating render
-// targets and the menus keep the engine single threaded).
+// targets and the menus keep the engine single threaded), and only if the game's multicore
+// rendering option is on.
 void UpdateQueueMode()
 {
-    int want = (g_Config.multicore && !g_Mod.menuMode && g_D3D.eye[0].Valid() && g_D3D.eye[1].Valid()) ? 2 : 0;
-    // The game can put the convar back on its own (level loads, its video options): check now and then.
-    static double s_nextCheck = 0;
-    double now = NowSeconds();
-    if (want == g_Game.queueMode && now > s_nextCheck)
+    WatchMulticoreOption();
+    int want = (g_Game.multicoreOption && !g_Mod.menuMode && g_D3D.eye[0].Valid() && g_D3D.eye[1].Valid()) ? 2 : 0;
+    if (g_multicoreSince > 0 && g_Game.queueMode == 2 && NowSeconds() - g_multicoreSince > 30)
     {
-        s_nextCheck = now + 2.0;
-        std::string cur = g_Game.ConVarString("mat_queue_mode");
-        if (!cur.empty() && atoi(cur.c_str()) != want)
-        {
-            IVR_LOG("mat_queue_mode is \"%s\" again - setting it back to %d", cur.c_str(), want);
-            g_Game.queueMode = -1;
-        }
+        g_multicoreSince = 0;
+        flags::End(kMulticoreFlag); // 30 s threaded without a crash
     }
     if (want == g_Game.queueMode)
         return;
+    if (want == 2)
+    {
+        static bool failed = false;
+        if (failed || !AllowEngineThreading())
+        {
+            failed = true;
+            return;
+        }
+        if (flags::Begin(kMulticoreFlag) && g_multicoreSince == 0)
+            g_multicoreSince = NowSeconds(); // trial time counts across menu toggles
+    }
     g_Game.queueMode = want;
     g_Game.ExecuteCommand(want == 2 ? "mat_queue_mode 2" : "mat_queue_mode 0");
+    g_watchNext = NowSeconds() + 1.0; // our own change, not the video options
     IVR_LOG("Multicore rendering %s", want == 2 ? "on" : "off");
+    cpu::Restart(); // the next CPU report covers the new mode only
 }
 
 // Stereo once per Present (Black Mesa VR's rule): with mat_queue_mode 0 a second main view before
@@ -579,6 +646,10 @@ void IVR_FASTCALL RenderViewDetour(void *self, void *edx, CViewSetup *view, CVie
             g_Mod.OnFrame();
         g_Mod.OnSafePoint(); // queued console commands
         UpdateQueueMode();
+        cpu::NoteProcessor(cpu::MainThread);
+        if (!g_Mod.menuMode)
+            cpu::Report(g_Game.queueMode, g_Game.multicoreOption, RenderQueue() != nullptr, g_Game.mainThread,
+                        g_Game.presentThread);
     }
     if (g_renderDepth == 0 && g_Mod.Active() && !g_Mod.menuMode && !IsMainView(view))
     {
@@ -760,7 +831,9 @@ void IVR_FASTCALL RenderViewDetour(void *self, void *edx, CViewSetup *view, CVie
             PaintHud(hudView, PAINT_INGAMEPANELS);
     }
     vr::HmdMatrix34_t pose = g_VR.Head().raw; // what this frame was drawn for
-    Defer([hud, subs, pose] {
+    VRMod::PhonePanel phone = g_Mod.FramePhonePanel(); // where this frame's phone screen is
+    Defer([hud, subs, pose, phone] {
+        g_Mod.framePhone = phone;
         g_Mod.subsPainted = subs;
         g_D3D.SetRenderPose(pose);
         world::OnStereoFrame();

@@ -45,7 +45,6 @@ struct Config
     bool motionBlur = false;   // keep INFRA's motion blur (smears the image in VR)
     bool clearStencil = true;  // clear the eyes' stencil buffer with their depth buffer (selection glow)
     bool offCenterEyes = false; // OpenXR: draw each eye with only its own field of view (off-center)
-    bool multicore = false; // let the engine render on its own thread (mat_queue_mode 2)
     std::string dxvk = "stock"; // stock = dxvk_d3d9.dll (DXVK 2.7.1), gplall = dxvk_d3d9_gplall.dll
     // VR runtime: "openvr" (SteamVR, in this process) or "openxr" (the 64-bit infravr_openxr.exe
     // helper talks to the headset's own OpenXR runtime; falls back to OpenVR if it cannot start).
@@ -211,6 +210,11 @@ struct Config
     bool logInput = false;
     bool probe = true; // log what the headset images contain every few seconds
     bool retrySkipped = false; // forget infravr_skip.txt and try every mechanism again
+    // Multicore rendering experiments (only while mat_queue_mode 2 runs): 0 = normal,
+    // 1 = send nothing to the headset (no Submit; poses read without waiting).
+    int multicoreExperiment = 0;
+    // Multicore: how many frames ahead the head and hands are predicted (plus vsync to photons).
+    float multicorePredictFrames = 1.0f;
 };
 
 extern Config g_Config;
