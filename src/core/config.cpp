@@ -208,6 +208,7 @@ void LoadConfig()
     c.phoneCallTexture = ini.GetString("phone.call_texture", c.phoneCallTexture);
     c.phoneSceneMaterial = ini.GetString("phone.scene_material", c.phoneSceneMaterial);
     c.phoneSceneRightHand = ini.GetBool("phone.scene_right_hand", c.phoneSceneRightHand);
+    c.phoneCallScenes = ini.GetBool("phone.call_scenes", c.phoneCallScenes);
     c.phoneSceneGlow = std::max(0.0f, ini.GetFloat("phone.scene_glow", c.phoneSceneGlow));
     c.phoneSceneHaptics = ini.GetBool("phone.scene_haptics", c.phoneSceneHaptics);
     c.phoneSceneRings = std::max(0, std::min(10, ini.GetInt("phone.scene_rings", c.phoneSceneRings)));

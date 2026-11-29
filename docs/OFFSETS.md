@@ -85,6 +85,7 @@ frame buffer. world_size.cpp answers with the eye size when the return address i
 | CBaseEntity::SetCollisionGroup(int) | 0xcba40 | wine: signature unique |
 | CINFRA_Player can-use check (entity) | 0x2be9e0 | wine: the call at FindUseEntity+0x2e2 |
 | CGrabController::DetachEntity(bool) | vtable 3 = 0x3ad220 | wine; restores the group AttachEntity saved at +0x20a8 |
+| CSceneEntity (logic_choreographed_scene) m_iszSceneFile (string_t) / m_bIsPlayingBack (bool) | +0x364 / +0x3b4 | static: datadesc entries (FIELD_STRING 2, name "m_iszSceneFile" 0x10583da0, offset 0x364; FIELD_BOOLEAN 6, "m_bIsPlayingBack" 0x10582c18, offset 0x3b4, which the DT_SceneEntity SendProp at 0x101fbefe also pushes). Found at run time the same way (the name string once in .rdata, one .data entry pointing at it with that type), so a different build turns the call check off instead of reading the wrong field. Class matched by RTTI `.?AVCSceneEntity@@` (CInstancedSceneEntity, the speech scenes, is a different name) |
 | ConVar player_held_object_collide_with_player (default "0") | 0x7f84c8 | wine: "mov eax, [cvar]" at ComputeError+0x5db; AttachEntity sets COLLISION_GROUP_PLAYER_HELD (23) when it is 0, which CGameRules::ShouldCollide (0x14dfa0) keeps apart from groups 5 and 8 |
 
 ## engine.dll / vguimatsurface.dll

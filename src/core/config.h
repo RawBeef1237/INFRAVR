@@ -167,6 +167,9 @@ struct Config
     // the material is self-illuminated. Empty = the model's own texture.
     std::string phoneSceneMaterial = "models/props_office/mobile_phone_001_skin1";
     bool phoneSceneRightHand = true;
+    // Phone call scenes (INFRA's choreographed calls, scenes/*phonecall*.vcd) count as phone scenes:
+    // INFRA draws no phone for them, so the phone model replaces the right hand in its rest pose.
+    bool phoneCallScenes = true;
     float phoneSceneGlow = 1.0f; // self-illumination strength of the scene texture (0 = off)
     // Right-controller haptics in phone scenes: the phone buzzes `rings` times (two short pulses
     // each, like INFRA's vibrating phone) as it comes into your hand, and ticks when it goes away.

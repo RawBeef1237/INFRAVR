@@ -1157,17 +1157,43 @@ bool ItemBones(int item, std::vector<GlbMat34> &out)
     if (im.state <= 0)
         return false;
     std::vector<GlbMat34> raw;
-    double shownAt;
+    double shownAt = 0;
+    // A phone scene without INFRA's phone out (a call scene: INFRA draws no phone): the phone model
+    // is held in its rest pose in place of the hand.
+    bool restPose = false;
     {
         std::lock_guard<std::mutex> lock(g_boneLock);
         if (im.bones.empty() || ItemStale(item, im.bonesFrame))
-            return false;
-        raw = im.bones;
-        shownAt = im.shownAt;
+        {
+            if (item != ITEM_PHONE || !g_Mod.phoneScene)
+                return false;
+            restPose = true;
+        }
+        else
+        {
+            raw = im.bones;
+            shownAt = im.shownAt;
+        }
     }
     const GlbModel &glb = g_model[im.model].glb;
     int hj = glb.JointByName(im.handJoint);
     int hand = ItemHand(item);
+    if (restPose)
+    {
+        if (hj < 0 || !g_Mod.HandValid(hand))
+            return false;
+        Sim handRest = RestJoint(glb, hj);
+        Sim anchor = Sim::From(ModelToWorld(hand, im.side)) * handRest;
+        Sim restHandInv = handRest.Inverse();
+        out.resize(glb.joints.size());
+        for (size_t j = 0; j < out.size(); ++j)
+        {
+            Sim rel = restHandInv * RestJoint(glb, (int)j);
+            rel.scale = 1.0f;
+            out[j] = (anchor * rel).ToMat();
+        }
+        return true;
+    }
     if (hj < 0 || hj >= (int)raw.size() || raw.size() != glb.joints.size() || !g_Mod.HandValid(hand))
         return false;
 

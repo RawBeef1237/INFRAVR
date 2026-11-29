@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cctype>
 #include <cstring>
 #include <string>
 #include <algorithm>
@@ -1569,6 +1570,111 @@ bool IsDoor(const void *ent)
     return n && (strstr(n, "Door") || strstr(n, "RotButton"));
 }
 
+// ---- phone call scenes ------------------------------------------------------------------------
+// A field's offset from the server's datadesc (typedescription_t: fieldType, fieldName, fieldOffset,
+// ...): the field's name string in .rdata, the one entry in .data that points to it with that
+// type. -1 unless exactly one entry matches.
+int ServerDatadescOffset(const char *field, int type)
+{
+    ModuleInfo mi = GetModuleInfo("server.dll");
+    if (!mi.base)
+        return -1;
+    auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(mi.base);
+    auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(mi.base + dos->e_lfanew);
+    const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    const uint8_t *rdata = nullptr, *data = nullptr;
+    size_t rdataSize = 0, dataSize = 0;
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec)
+    {
+        if (!std::memcmp(sec->Name, ".rdata", 7))
+            rdata = mi.base + sec->VirtualAddress, rdataSize = std::min<size_t>(sec->Misc.VirtualSize, sec->SizeOfRawData);
+        else if (!std::memcmp(sec->Name, ".data", 6))
+            data = mi.base + sec->VirtualAddress, dataSize = std::min<size_t>(sec->Misc.VirtualSize, sec->SizeOfRawData);
+    }
+    if (!rdata || !data || !IsReadable(rdata, rdataSize) || !IsReadable(data, dataSize))
+        return -1;
+    size_t len = std::strlen(field) + 1;
+    const uint8_t *str = nullptr;
+    for (size_t i = 1; i + len <= rdataSize; ++i)
+        if (rdata[i - 1] == 0 && !std::memcmp(rdata + i, field, len))
+        {
+            if (str)
+                return -1; // twice
+            str = rdata + i;
+        }
+    if (!str)
+        return -1;
+    int found = -1, hits = 0;
+    uint32_t want = (uint32_t)reinterpret_cast<uintptr_t>(str);
+    for (size_t i = 4; i + 8 <= dataSize; i += 4)
+    {
+        uint32_t v;
+        std::memcpy(&v, data + i, 4);
+        if (v != want)
+            continue;
+        int32_t t, off;
+        std::memcpy(&t, data + i - 4, 4);
+        std::memcpy(&off, data + i + 4, 4);
+        if (t == type && off > 0 && off < 0x4000)
+            found = off, ++hits;
+    }
+    return hits == 1 ? found : -1;
+}
+
+// A phone call scene is playing: a logic_choreographed_scene (CSceneEntity) whose scene file has
+// "phonecall" in its name (scenes/player_phonecall_*.vcd, ending_phonecall_*.vcd) and is playing back.
+// Checked from the server's entity list; m_iszSceneFile and m_bIsPlayingBack come from its datadesc.
+bool PhoneCallScenePlaying(std::string *sceneName)
+{
+    static int s_fileOff = -2, s_playOff = -2;
+    if (s_fileOff == -2)
+    {
+        s_fileOff = ServerDatadescOffset("m_iszSceneFile", 2);    // FIELD_STRING
+        s_playOff = ServerDatadescOffset("m_bIsPlayingBack", 6);  // FIELD_BOOLEAN
+        IVR_LOG("Phone call scenes: CSceneEntity m_iszSceneFile %s0x%X, m_bIsPlayingBack %s0x%X%s",
+                s_fileOff < 0 ? "-" : "+", (unsigned)std::max(0, s_fileOff), s_playOff < 0 ? "-" : "+",
+                (unsigned)std::max(0, s_playOff), s_fileOff < 0 || s_playOff < 0 ? " - not found, calls are not seen" : "");
+    }
+    if (s_fileOff < 0 || s_playOff < 0)
+        return false;
+    static const uint8_t *s_checked = nullptr;
+    const uint8_t *base = ServerEntityArray();
+    if (!base)
+        return false;
+    if (base != s_checked)
+    {
+        if (!IsReadable(base, 2048 * 24))
+            return false;
+        s_checked = base;
+    }
+    for (int i = 1; i < 2048; ++i)
+    {
+        const uint8_t *ent = *reinterpret_cast<const uint8_t *const *>(base + i * 24 + 4);
+        if (!ent)
+            continue;
+        const char *n = RttiName(ent);
+        if (!n || std::strcmp(n, ".?AVCSceneEntity@@") != 0 || !IsReadable(ent, (size_t)std::max(s_fileOff, s_playOff) + 4))
+            continue;
+        if (!ent[s_playOff])
+            continue;
+        const char *file = *reinterpret_cast<const char *const *>(ent + s_fileOff);
+        if (!file || !IsReadable(file, 8))
+            continue;
+        char lower[160];
+        size_t k = 0;
+        for (; k + 1 < sizeof(lower) && file[k] && IsReadable(file + k, 1); ++k)
+            lower[k] = (char)std::tolower((unsigned char)file[k]);
+        lower[k] = 0;
+        if (std::strstr(lower, "phonecall"))
+        {
+            if (sceneName)
+                *sceneName = lower;
+            return true;
+        }
+    }
+    return false;
+}
+
 // What a hand (or fingertip) is touching: the nearest entity the game would let you use whose
 // collision box is within `reach` of one of the points. Small things are hard to hit with the
 // game's traces and cone; this goes by the box instead. Smaller boxes win ties, so a note on a
@@ -2656,6 +2762,8 @@ Vector *IVR_FASTCALL ShootPositionDetour(void *self, void *edx, Vector *out)
 }
 
 } // namespace
+
+bool PhoneCallSceneActive(std::string *sceneName) { return PhoneCallScenePlaying(sceneName); }
 
 bool InstallClientHooks()
 {

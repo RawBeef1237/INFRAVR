@@ -10,6 +10,8 @@
 
 namespace ivr {
 
+bool PhoneCallSceneActive(std::string *sceneName); // hooks_game.cpp: a phone call scene is playing
+
 VRMod g_Mod;
 
 namespace {
@@ -698,15 +700,31 @@ void VRMod::OnFrame()
 }
 
 // --- phone scenes ---------------------------------------------------------------------------------
-// INFRA takes the phone out by itself for calls, texts and scripted moments. Told apart from the
-// player's own phone: the phone menu (and the phone INFRA leaves out for a moment after it closes)
-// and a take-out the player asked for in the last 2 seconds belong to the player, until the phone
-// goes away again. While a scene lasts the phone model is drawn in the right hand
-// ([phone] scene_right_hand) with [phone] scene_material's texture (hands_renderer.cpp).
+// Two kinds:
+// - a phone call scene: INFRA plays a choreographed call (scenes/player_phonecall_*.vcd and the like,
+//   seen in the server's entity list every quarter second). INFRA draws no phone for these, so the
+//   phone model is drawn in its rest pose in place of the right hand.
+// - INFRA takes the phone out by itself (texts, scripted moments). Told apart from the player's own
+//   phone: the phone menu (and the phone INFRA leaves out for a moment after it closes) and a
+//   take-out the player asked for in the last 2 seconds belong to the player, until the phone goes
+//   away again.
+// While a scene lasts the phone model is in the right hand ([phone] scene_right_hand) with
+// [phone] scene_material's texture (hands_renderer.cpp), and the phone menu cannot be opened.
 void VRMod::UpdatePhoneScene(double now)
 {
     constexpr double kPlayerWindow = 2.0;
     constexpr int kSceneHaptics = 1;
+    if (menuMode || phoneMenu)
+        m_nextCallCheck = 0; // checked again as soon as the game is back
+    else if (now >= m_nextCallCheck)
+    {
+        m_nextCallCheck = now + 0.25;
+        std::string name;
+        bool call = g_Config.phoneCallScenes && PhoneCallSceneActive(&name);
+        if (call != m_callScene)
+            IVR_LOG(call ? "Phone call scene playing: %s" : "Phone call scene over%s", call ? name.c_str() : "");
+        m_callScene = call;
+    }
     bool out = activeItem == Item::Phone && !phoneMenu && !menuMode;
     bool recent = now - m_playerPhoneAt < kPlayerWindow;
     if (!out)
@@ -716,14 +734,15 @@ void VRMod::UpdatePhoneScene(double now)
     }
     else if (!phoneScene && !m_playerPhone && recent)
         m_playerPhone = true;
-    bool scene = out && !m_playerPhone;
+    bool scene = (out && !m_playerPhone) || (m_callScene && !menuMode);
     if (scene == phoneScene)
         return;
     phoneScene = scene;
     if (scene)
     {
         m_sceneStartedAt = now;
-        IVR_LOG("Phone scene: INFRA has the phone out%s", g_Config.phoneSceneRightHand ? " - in the right hand" : "");
+        IVR_LOG("Phone scene: %s%s", m_callScene ? "a phone call" : "INFRA has the phone out",
+                g_Config.phoneSceneRightHand ? " - phone in the right hand, phone menu off" : " - phone menu off");
         if (g_Config.phoneSceneRightHand)
         {
             m_sceneSavedHand = itemHand;
@@ -957,7 +976,13 @@ void VRMod::ProcessGameInput(double now, double dt)
         m_sprintToggled = false;
     if (in.reload.pressed && !phoneControls)
         m_reloadTicks = 2;
-    if (m_pauseTap)
+    if (m_pauseTap && phoneScene)
+    {
+        // Pause opens INFRA's phone menu, which is off during a phone scene.
+        IVR_LOG("Pause: not during a phone scene (the phone menu is off)");
+        g_VR.Haptic(HAND_LEFT, 0.03f, 90.0f, 0.3f);
+    }
+    else if (m_pauseTap)
     {
         m_playerPhoneAt = now; // pausing opens INFRA's phone menu: its phone is the player's
         QueueCommand(g_Config.cmdPause);
@@ -971,7 +996,8 @@ void VRMod::ProcessGameInput(double now, double dt)
     }
     if (in.phone.pressed)
     {
-        itemHand = Dominant();
+        if (!phoneScene)
+            itemHand = Dominant();
         TogglePhone();
     }
 
@@ -1379,7 +1405,8 @@ void VRMod::ProcessHolsters(bool consumed[2])
                 }
                 else if (z == 1)
                 {
-                    itemHand = h;
+                    if (!phoneScene)
+                        itemHand = h;
                     TogglePhone();
                     IVR_LOG("Holster: phone (hand %d)", h);
                 }
@@ -1400,6 +1427,13 @@ void VRMod::ProcessHolsters(bool consumed[2])
 // goes away again.
 void VRMod::TogglePhone()
 {
+    if (phoneScene && !phoneMenu)
+    {
+        // The phone is INFRA's during a phone scene: no phone menu, no putting it away.
+        IVR_LOG("Phone: not during a phone scene");
+        g_VR.Haptic(itemHand, 0.03f, 90.0f, 0.3f);
+        return;
+    }
     m_playerPhoneAt = NowSeconds(); // the phone that comes out now is the player's, not a phone scene
     if (phoneMenu)
         QueueCommand("gameui_hide");
