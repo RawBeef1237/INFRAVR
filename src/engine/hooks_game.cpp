@@ -1591,19 +1591,42 @@ int ServerDatadescOffset(const char *field, int type)
         else if (!std::memcmp(sec->Name, ".data", 6))
             data = mi.base + sec->VirtualAddress, dataSize = std::min<size_t>(sec->Misc.VirtualSize, sec->SizeOfRawData);
     }
-    if (!rdata || !data || !IsReadable(rdata, rdataSize) || !IsReadable(data, dataSize))
+    // A section is several memory regions (written .data pages are PAGE_READWRITE, untouched ones
+    // PAGE_WRITECOPY), so each region is checked rather than the whole span at once.
+    auto readable = [](const uint8_t *p, size_t n) {
+        const uint8_t *end = p + n;
+        while (p < end)
+        {
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT ||
+                (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                return false;
+            p = static_cast<const uint8_t *>(mbi.BaseAddress) + mbi.RegionSize;
+        }
+        return true;
+    };
+    if (!rdata || !data || !readable(rdata, rdataSize) || !readable(data, dataSize))
+    {
+        IVR_LOG("Datadesc %s: server.dll .rdata / .data not readable", field);
         return -1;
+    }
     size_t len = std::strlen(field) + 1;
     const uint8_t *str = nullptr;
     for (size_t i = 1; i + len <= rdataSize; ++i)
         if (rdata[i - 1] == 0 && !std::memcmp(rdata + i, field, len))
         {
             if (str)
-                return -1; // twice
+            {
+                IVR_LOG("Datadesc %s: name found twice in server.dll", field);
+                return -1;
+            }
             str = rdata + i;
         }
     if (!str)
+    {
+        IVR_LOG("Datadesc %s: name not found in server.dll", field);
         return -1;
+    }
     int found = -1, hits = 0;
     uint32_t want = (uint32_t)reinterpret_cast<uintptr_t>(str);
     for (size_t i = 4; i + 8 <= dataSize; i += 4)
@@ -1618,6 +1641,8 @@ int ServerDatadescOffset(const char *field, int type)
         if (t == type && off > 0 && off < 0x4000)
             found = off, ++hits;
     }
+    if (hits != 1)
+        IVR_LOG("Datadesc %s: %d entries of type %d point at its name", field, hits, type);
     return hits == 1 ? found : -1;
 }
 
