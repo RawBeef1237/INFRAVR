@@ -372,6 +372,63 @@ std::mutex g_screenLock;
 std::atomic<bool> g_phoneCall{false}; // INFRA shows its call screen on the phone
 std::mutex g_boneLock;
 
+// The phone menu's animation, recorded for phone scenes INFRA draws no phone for (its calls).
+// Taking INFRA's phone out for them froze the player (INFRA's phone is its pause menu), so the
+// phone model replays what INFRA's v_phone did the last time the phone menu opened: each joint
+// relative to INFRA's hand joint, over the first kRecordSeconds. Kept in infravr\phone_anim.bin for
+// the next start. Under g_boneLock.
+constexpr double kRecordSeconds = 2.5;
+struct PhoneAnim
+{
+    std::vector<float> times;                 // seconds after the take-out
+    std::vector<std::vector<GlbMat34>> rel;   // per frame, per joint: INFRA's hand -> joint
+};
+PhoneAnim g_phoneAnim;      // the last complete recording
+PhoneAnim g_phoneRec;       // being recorded
+bool g_phoneRecording = false;
+double g_restShownAt = 0;   // phone scene without INFRA's phone: when its replay started
+int g_restFrame = -100;
+
+std::string PhoneAnimFile() { return ModDir() + "phone_anim.bin"; }
+
+void SavePhoneAnim(const PhoneAnim &a)
+{
+    FILE *f = std::fopen(PhoneAnimFile().c_str(), "wb");
+    if (!f)
+        return;
+    uint32_t hdr[3] = {0x31415649u /* "IVA1" */, (uint32_t)(a.rel.empty() ? 0 : a.rel[0].size()), (uint32_t)a.times.size()};
+    std::fwrite(hdr, sizeof(hdr), 1, f);
+    for (size_t k = 0; k < a.times.size(); ++k)
+    {
+        std::fwrite(&a.times[k], sizeof(float), 1, f);
+        std::fwrite(a.rel[k].data(), sizeof(GlbMat34), a.rel[k].size(), f);
+    }
+    std::fclose(f);
+}
+
+bool LoadPhoneAnim(size_t joints, PhoneAnim &a)
+{
+    FILE *f = std::fopen(PhoneAnimFile().c_str(), "rb");
+    if (!f)
+        return false;
+    uint32_t hdr[3] = {};
+    bool ok = std::fread(hdr, sizeof(hdr), 1, f) == 1 && hdr[0] == 0x31415649u && hdr[1] == joints && hdr[2] > 0 &&
+              hdr[2] < 10000;
+    if (ok)
+    {
+        a.times.resize(hdr[2]);
+        a.rel.assign(hdr[2], std::vector<GlbMat34>(joints));
+        for (size_t k = 0; ok && k < hdr[2]; ++k)
+            ok = std::fread(&a.times[k], sizeof(float), 1, f) == 1 &&
+                 std::fread(a.rel[k].data(), sizeof(GlbMat34), joints, f) == joints;
+    }
+    std::fclose(f);
+    if (!ok)
+        a = PhoneAnim{};
+    return ok;
+}
+
+
 // The camera's glass sits at the bottom of a recess (camera_hand.glb: 5.7 mm deep, black walls),
 // so the picture looked smaller than the black opening around it. Each corner of the screen quad
 // is moved to the corner of the opening straight in front of it: the nearest vertex of the
@@ -963,6 +1020,15 @@ bool TryLoadItem(int item)
             pm.glb.images.push_back(std::move(scene));
             pm.altImage = (int)pm.glb.images.size() - 1;
         }
+        {
+            std::lock_guard<std::mutex> lock(g_boneLock);
+            if (LoadPhoneAnim(pm.glb.joints.size(), g_phoneAnim))
+                IVR_LOG("Phone model: phone menu animation for call scenes loaded (%u frames)",
+                        (unsigned)g_phoneAnim.times.size());
+            else
+                IVR_LOG("Phone model: no phone menu animation recorded yet - call scenes hold the phone still "
+                        "until the phone menu has been opened once");
+        }
         IVR_LOG("Phone model: %u joints, screen %s (%.1f x %.1f units), scene texture %s", (unsigned)im.jointNames.size(),
                 pm.screenJoint >= 0 ? "found" : "not found (the phone menu stays at the hand)", pm.screenW, pm.screenH,
                 sceneFrom.empty() ? "none (the model's own)" : sceneFrom.c_str());
@@ -1151,41 +1217,116 @@ constexpr double kDrawBlendSeconds = 0.12;
 // An item model's joints in the world. Its hand goes where the VR hand would be; the rest follow
 // INFRA's animated bones relative to INFRA's hand, so the item moves in the hand (photo, battery)
 // but the arm motion of INFRA's viewmodel is not used. Not mirrored here (see ItemPlace).
+// From SetItemBones (under g_boneLock): records the phone's take-out while the phone menu is up.
+void RecordPhoneFrame(const ItemModel &im, bool takeOut)
+{
+    if (im.state <= 0)
+        return;
+    const GlbModel &glb = g_model[im.model].glb;
+    int hj = glb.JointByName(im.handJoint);
+    if (hj < 0 || im.bones.size() != glb.joints.size())
+        return;
+    double t = NowSeconds() - im.shownAt;
+    if (takeOut)
+    {
+        // The last take-out's recording ended early (INFRA stops setting the bones up while its
+        // menu has the game paused, and the phone may go away before kRecordSeconds): keep it.
+        if (g_phoneRecording && g_phoneRec.times.size() >= 2)
+        {
+            g_phoneAnim = std::move(g_phoneRec);
+            SavePhoneAnim(g_phoneAnim);
+            IVR_LOG("Phone model: phone menu animation recorded (%u frames over %.1f s) for phone call scenes",
+                    (unsigned)g_phoneAnim.times.size(), g_phoneAnim.times.back());
+        }
+        g_phoneRec = PhoneAnim{};
+        g_phoneRecording = g_Mod.phoneMenu && !g_Mod.phoneScene;
+    }
+    // The menu opens a moment after the phone comes out: a take-out it follows within 0.2 s counts.
+    if (!g_phoneRecording && g_phoneRec.times.empty() && t < 0.2 && g_Mod.phoneMenu && !g_Mod.phoneScene)
+        g_phoneRecording = true;
+    if (!g_phoneRecording)
+        return;
+    if (!g_phoneRec.times.empty() && t - g_phoneRec.times.back() < 1.0 / 90.0)
+        return;
+    Sim inv = Sim::From(im.bones[hj]).Inverse();
+    std::vector<GlbMat34> rel(im.bones.size());
+    for (size_t j = 0; j < rel.size(); ++j)
+        rel[j] = (inv * Sim::From(im.bones[j])).ToMat();
+    g_phoneRec.times.push_back((float)t);
+    g_phoneRec.rel.push_back(std::move(rel));
+    if (t >= kRecordSeconds)
+    {
+        g_phoneRecording = false;
+        g_phoneAnim = std::move(g_phoneRec);
+        g_phoneRec = PhoneAnim{};
+        SavePhoneAnim(g_phoneAnim);
+        IVR_LOG("Phone model: phone menu animation recorded (%u frames over %.1f s) for phone call scenes",
+                (unsigned)g_phoneAnim.times.size(), g_phoneAnim.times.back());
+    }
+}
+
+// An item model's joints in the world. Its hand goes where the VR hand would be; the rest follow
+// INFRA's animated bones relative to INFRA's hand, so the item moves in the hand (photo, battery)
+// but the arm motion of INFRA's viewmodel is not used. Not mirrored here (see ItemPlace).
 bool ItemBones(int item, std::vector<GlbMat34> &out)
 {
     ItemModel &im = g_items[item];
     if (im.state <= 0)
         return false;
-    std::vector<GlbMat34> raw;
+    const GlbModel &glb = g_model[im.model].glb;
+    int hj = glb.JointByName(im.handJoint);
+    // Each joint relative to INFRA's hand joint, and when the phone was taken out.
+    std::vector<Sim> rels;
     double shownAt = 0;
-    // A phone scene without INFRA's phone out (a call scene: INFRA draws no phone): the phone model
-    // is held in its rest pose in place of the hand.
-    bool restPose = false;
     {
         std::lock_guard<std::mutex> lock(g_boneLock);
-        if (im.bones.empty() || ItemStale(item, im.bonesFrame))
+        if (!im.bones.empty() && !ItemStale(item, im.bonesFrame))
         {
-            if (item != ITEM_PHONE || !g_Mod.phoneScene)
+            if (hj < 0 || hj >= (int)im.bones.size() || im.bones.size() != glb.joints.size())
                 return false;
-            restPose = true;
+            Sim inv = Sim::From(im.bones[hj]).Inverse();
+            rels.resize(im.bones.size());
+            for (size_t j = 0; j < rels.size(); ++j)
+                rels[j] = inv * Sim::From(im.bones[j]);
+            shownAt = im.shownAt;
         }
         else
         {
-            raw = im.bones;
-            shownAt = im.shownAt;
+            // A phone scene INFRA draws no phone for (its calls): the phone menu's recorded
+            // animation is replayed, or the model is held in its rest pose without one.
+            if (item != ITEM_PHONE || !g_Mod.phoneScene || hj < 0)
+                return false;
+            int frame = g_eyeFrame.load();
+            if (frame - g_restFrame > kItemGapFrames)
+                g_restShownAt = NowSeconds();
+            g_restFrame = frame;
+            shownAt = g_restShownAt;
+            const PhoneAnim &a = g_phoneAnim;
+            if (!a.times.empty() && a.rel[0].size() == glb.joints.size())
+            {
+                double t = NowSeconds() - shownAt;
+                size_t k = 0;
+                while (k + 1 < a.times.size() && a.times[k + 1] <= t)
+                    ++k;
+                rels.resize(glb.joints.size());
+                for (size_t j = 0; j < rels.size(); ++j)
+                    rels[j] = Sim::From(a.rel[k][j]);
+            }
         }
     }
-    const GlbModel &glb = g_model[im.model].glb;
-    int hj = glb.JointByName(im.handJoint);
     int hand = ItemHand(item);
-    if (restPose)
+    if (hj < 0 || !g_Mod.HandValid(hand))
+        return false;
+
+    // Where the hand joint goes: the item model is made in the same space as the VR hand model of
+    // its side (its hand at the same place, metres), so its own rest hand joint, placed on the
+    // controller like that hand, puts it where the VR hand would be.
+    Sim handRest = RestJoint(glb, hj);
+    Sim anchor = Sim::From(ModelToWorld(hand, im.side)) * handRest;
+    Sim restHandInv = handRest.Inverse();
+    out.resize(glb.joints.size());
+    if (rels.empty()) // rest pose
     {
-        if (hj < 0 || !g_Mod.HandValid(hand))
-            return false;
-        Sim handRest = RestJoint(glb, hj);
-        Sim anchor = Sim::From(ModelToWorld(hand, im.side)) * handRest;
-        Sim restHandInv = handRest.Inverse();
-        out.resize(glb.joints.size());
         for (size_t j = 0; j < out.size(); ++j)
         {
             Sim rel = restHandInv * RestJoint(glb, (int)j);
@@ -1194,23 +1335,12 @@ bool ItemBones(int item, std::vector<GlbMat34> &out)
         }
         return true;
     }
-    if (hj < 0 || hj >= (int)raw.size() || raw.size() != glb.joints.size() || !g_Mod.HandValid(hand))
-        return false;
-
-    // Where the hand joint goes: the item model is made in the same space as the VR hand model of
-    // its side (its hand at the same place, metres), so its own rest hand joint, placed on the
-    // controller like that hand, puts it where the VR hand would be.
-    Sim handRest = RestJoint(glb, hj);
-    Sim anchor = Sim::From(ModelToWorld(hand, im.side)) * handRest;
 
     double t = NowSeconds() - shownAt;
     float anim = (float)std::min(1.0, std::max(0.0, (t - kDrawSkipSeconds) / kDrawBlendSeconds));
-    Sim infraHandInv = Sim::From(raw[hj]).Inverse();
-    Sim restHandInv = handRest.Inverse();
-    out.resize(raw.size());
-    for (size_t j = 0; j < raw.size(); ++j)
+    for (size_t j = 0; j < rels.size(); ++j)
     {
-        Sim rel = infraHandInv * Sim::From(raw[j]); // game units, rigid
+        Sim rel = rels[j]; // game units, rigid
         if (anim < 1.0f)
         {
             Sim rest = restHandInv * RestJoint(glb, (int)j);
@@ -1797,10 +1927,13 @@ void SetItemBones(int item, const std::vector<GlbMat34> &world)
 {
     ItemModel &im = g_items[item];
     std::lock_guard<std::mutex> lock(g_boneLock);
-    if (im.bones.empty() || g_eyeFrame.load() - im.bonesFrame > kItemGapFrames)
+    bool takeOut = im.bones.empty() || g_eyeFrame.load() - im.bonesFrame > kItemGapFrames;
+    if (takeOut)
         im.shownAt = NowSeconds(); // taken out: the draw animation starts now
     im.bones = world;
     im.bonesFrame = g_eyeFrame.load();
+    if (item == ITEM_PHONE)
+        RecordPhoneFrame(im, takeOut);
 }
 
 bool CameraModelShown()

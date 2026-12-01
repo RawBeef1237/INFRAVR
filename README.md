@@ -120,7 +120,9 @@ triggers); putting the phone back or pause closes it.
 the phone model replaces your right hand wearing INFRA's `models/props_office/mobile_phone_001_skin1` texture (read
 from INFRA's own files; the model's normal map stays) with its screen glowing, and the right
 controller buzzes twice (two short pulses each) as it comes out and ticks when it goes away. The
-phone menu (holster, phone button, pause) cannot be opened until the scene is over. Change it under
+phone menu (holster, phone button, pause) cannot be opened until the scene is over. You can still
+walk and turn; the phone moves the way it does when the phone menu opens (the mod records that the
+first time you open the phone menu and keeps it in `infravr\phone_anim.bin`). Change it under
 `[phone]` (`call_scenes`, `scene_material`, `scene_right_hand`, `scene_glow`, `scene_haptics`,
 `scene_rings`, `scene_haptic_strength`).
 

@@ -170,9 +170,10 @@ struct Config
     // Phone call scenes (INFRA's choreographed calls, scenes/*phonecall*.vcd) count as phone scenes:
     // INFRA draws no phone for them, so the phone model replaces the right hand in its rest pose.
     bool phoneCallScenes = true;
-    // ... and INFRA's phone is taken out for the call (put away after), so the phone model moves
-    // with v_phone's draw and idle animations like in the phone menu. false = held still.
-    bool phoneCallTakeOut = true;
+    // ... and INFRA's phone is taken out for the call (put away after). It freezes the player
+    // (INFRA's phone is its pause menu), so by default (false) the phone menu's animation, recorded
+    // from v_phone the last time the menu opened, is replayed on the model instead.
+    bool phoneCallTakeOut = false;
     float phoneSceneGlow = 1.0f; // self-illumination strength of the scene texture (0 = off)
     // Right-controller haptics in phone scenes: the phone buzzes `rings` times (two short pulses
     // each, like INFRA's vibrating phone) as it comes into your hand, and ticks when it goes away.
