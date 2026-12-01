@@ -722,7 +722,25 @@ void VRMod::UpdatePhoneScene(double now)
         std::string name;
         bool call = g_Config.phoneCallScenes && PhoneCallSceneActive(&name);
         if (call != m_callScene)
+        {
             IVR_LOG(call ? "Phone call scene playing: %s" : "Phone call scene over%s", call ? name.c_str() : "");
+            // INFRA shows no phone for its calls: take its phone out (as the phone menu does), so
+            // v_phone's draw and idle animations move the phone model, and put it away afterwards.
+            if (call && g_Config.phoneCallTakeOut && activeItem != Item::Phone)
+            {
+                QueueCommand(g_Config.cmdPhone);
+                m_callPhoneOut = true;
+                IVR_LOG("Phone call: INFRA's phone taken out for the call");
+            }
+            else if (!call && m_callPhoneOut)
+            {
+                m_callPhoneOut = false;
+                if (activeItem == Item::Phone)
+                    QueueCommand(g_Config.cmdHands);
+                m_playerPhone = true; // the scene ends now, not when the phone has gone
+                m_playerPhoneAt = now;
+            }
+        }
         m_callScene = call;
     }
     bool out = activeItem == Item::Phone && !phoneMenu && !menuMode;
@@ -924,7 +942,8 @@ void VRMod::ProcessGameInput(double now, double dt)
 
     // Phone out: the right stick, A and B drive the phone's screen instead of turning, jumping and
     // reloading. Everything else (moving, holsters, grabbing) works as usual.
-    bool phoneControls = activeItem == Item::Phone;
+    // Not during a phone call scene: the phone is only up for the call, so turning and jumping stay.
+    bool phoneControls = activeItem == Item::Phone && !m_callScene;
     if (phoneControls)
     {
         NavigateWithStick(now, in.turn, true);

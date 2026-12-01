@@ -264,6 +264,7 @@ private:
     int m_sceneSavedHand = -1;       // item hand before a phone scene moved the phone to the right hand
     double m_sceneStartedAt = -1.0;
     bool m_callScene = false;        // a phone call scene is playing (server scene entity)
+    bool m_callPhoneOut = false;     // the mod took INFRA's phone out for that call
     double m_nextCallCheck = 0;
     struct HapticPulse
     {
