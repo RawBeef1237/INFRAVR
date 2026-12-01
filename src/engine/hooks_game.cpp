@@ -1061,6 +1061,18 @@ void IVR_FASTCALL DrawPanelIn3DSpaceDetour(void *self, void *edx, unsigned panel
         Vector origin(m[3], m[7], m[11]), z(m[2], m[6], m[10]);
         if ((origin - t.upperLeft).Length() < 0.5f && Dot(z.Normalized(), t.normal) > 0.98f)
         {
+            // Phone scene: INFRA's phone is only out to animate the mod's phone model; its screen
+            // (the phone menu's buttons) is not drawn, the model's call screen shows instead.
+            if (t.item == hands::ITEM_PHONE && g_Mod.phoneScene)
+            {
+                static bool s_said = false;
+                if (!s_said)
+                {
+                    s_said = true;
+                    IVR_LOG("Screen panel: INFRA's phone screen hidden during the phone scene");
+                }
+                return;
+            }
             static int s_draws = 0;
             if (s_draws == 0)
                 IVR_LOG("Screen panel: drawn %.2f times INFRA's size on the mod's model", t.scale);
